@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
-from app import asr_guard, audio_chunks, auth_routes, favicons, gifs, identity, intent, keypool, limits, sarvam, security, stream_relay, transform, translit, voice_prompt, websearch
+from app import asr_guard, audio_chunks, auth_routes, favicons, gifs, identity, intent, keypool, limits, sarvam, security, stream_relay, transform, translit, voice_prompt, websearch, writing
 
 load_dotenv()
 
@@ -1332,6 +1332,10 @@ async def ai_chat(
                 extra_system.append({"role": "system", "content": websearch.format_context(results, today, summary)})
             else:
                 extra_system.append({"role": "system", "content": websearch.failure_context(today)})
+    # Letters, emails, reports and essays: add format rules and allow a longer answer than a normal chat reply.
+    writing_kind = writing.kind_for_chat([turn.content for turn in request.messages if turn.role == "user"])
+    if writing_kind:
+        extra_system.append({"role": "system", "content": writing.rules_for(writing_kind)})
     body = {
         "model": GROQ_MODEL,
         "messages": [{"role": "system", "content": CHAT_SYSTEM_PROMPT}]
@@ -1341,10 +1345,12 @@ async def ai_chat(
         # reading a scorecard or price table correctly is worth a little more thinking time
         **intent.model_options(GROQ_MODEL, "medium" if searched else TRANSFORM_REASONING_EFFORT),
     }
+    if writing_kind:
+        body["max_completion_tokens"] = writing.MAX_TOKENS
     reply = ""
     for attempt in (1, 2):          # one automatic retry: the model sometimes returns an empty answer
         try:
-            async with provider_slot(), httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=8.0)) as client:
+            async with provider_slot(), httpx.AsyncClient(timeout=httpx.Timeout(60.0 if writing_kind else 40.0, connect=8.0)) as client:
                 response = await client.post(
                     GROQ_BASE_URL,
                     headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
